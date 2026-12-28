@@ -582,6 +582,107 @@
   </div>
 
   <script>
+    // ID Perangkat Stabil First-Party (disimpan di domain tetap Portal agar tidak reset saat Apps Script di-deploy ulang)
+    (function initPortalDeviceId() {
+      const ABSENSI_BASE = "https://script.google.com/macros/s/AKfycbyYDY_7neuBAJRqiE3_rGIcJzhjhwxFBqfXaKzd0k6R37W64GsFtLZmOCo0r7Y1G9Cj9A/exec";
+      const KEY = "hgn_portal_dev_id";
+      const DB_NAME = "HGN_PORTAL_DEV_DB_V1";
+      const STORE = "meta";
+      const linkEl = document.getElementById("link-absensi");
+
+      function readCookie(name) {
+        try {
+          const parts = (document.cookie || "").split(";");
+          for (let i = 0; i < parts.length; i++) {
+            const p = parts[i].trim();
+            if (p.startsWith(name + "=")) return decodeURIComponent(p.slice(name.length + 1));
+          }
+        } catch (_) {}
+        return "";
+      }
+
+      function writeCookie(name, val) {
+        try {
+          const maxAge = 60 * 60 * 24 * 365 * 5;
+          document.cookie = name + "=" + encodeURIComponent(val) + "; path=/; max-age=" + maxAge + "; SameSite=Lax; Secure";
+        } catch (_) {}
+      }
+
+      function isGoodId(s) {
+        return /^[A-Za-z0-9_-]{12,64}$/.test(String(s || "").trim()) && !String(s).toUpperCase().startsWith("DEV-TEMP-");
+      }
+
+      function generateId() {
+        const rand = (window.crypto && crypto.getRandomValues)
+          ? Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, "0")).join("")
+          : (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
+        return "HGN-" + rand.slice(0, 20) + "-" + Date.now().toString(36);
+      }
+
+      function openDb() {
+        return new Promise((resolve, reject) => {
+          if (!window.indexedDB) return reject(new Error("no-idb"));
+          try {
+            const req = indexedDB.open(DB_NAME, 1);
+            req.onupgradeneeded = e => {
+              const db = e.target.result;
+              if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          } catch (err) { reject(err); }
+        });
+      }
+
+      function readIdb() {
+        return openDb().then(db => new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE, "readonly");
+            const req = tx.objectStore(STORE).get(KEY);
+            req.onsuccess = () => { const v = req.result; try { db.close(); } catch (_) {} resolve(typeof v === "string" ? v.trim() : ""); };
+            req.onerror = () => { try { db.close(); } catch (_) {} resolve(""); };
+          } catch (_) { try { db.close(); } catch (__) {} resolve(""); }
+        })).catch(() => "");
+      }
+
+      function writeIdb(val) {
+        openDb().then(db => {
+          try {
+            const tx = db.transaction(STORE, "readwrite");
+            tx.objectStore(STORE).put(val, KEY);
+            tx.oncomplete = () => { try { db.close(); } catch (_) {} };
+          } catch (_) { try { db.close(); } catch (__) {} }
+        }).catch(() => {});
+      }
+
+      function applyDeviceLink(id) {
+        if (!isGoodId(id)) return;
+        try { localStorage.setItem(KEY, id); } catch (_) {}
+        writeCookie(KEY, id);
+        if (linkEl) linkEl.href = ABSENSI_BASE + "?dev=" + encodeURIComponent(id);
+      }
+
+      let syncId = "";
+      try { syncId = (localStorage.getItem(KEY) || "").trim(); } catch (_) {}
+      if (!isGoodId(syncId)) syncId = readCookie(KEY).trim();
+
+      const hadSync = isGoodId(syncId);
+      let activeId = hadSync ? syncId : generateId();
+      applyDeviceLink(activeId);
+
+      // Pulihkan dari IndexedDB jika cache/cookie lokal sempat terhapus
+      readIdb().then(idbId => {
+        if (isGoodId(idbId)) {
+          if (!hadSync || idbId !== activeId) {
+            activeId = idbId;
+            applyDeviceLink(activeId);
+          }
+        } else {
+          writeIdb(activeId);
+        }
+      });
+    })();
+
     // Fallback otomatis jika gambar lokal gagal dimuat
     (function initLogo() {
       const img = document.getElementById("brand-logo-img");
