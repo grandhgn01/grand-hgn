@@ -582,13 +582,22 @@
   </div>
 
   <script>
-    // ID Perangkat Stabil First-Party (disimpan di domain tetap Portal agar tidak reset saat Apps Script di-deploy ulang)
+    // ID Perangkat Stabil 4-Lapis First-Party (localStorage + Cookie + IndexedDB + Cache API)
     (function initPortalDeviceId() {
       const ABSENSI_BASE = "https://script.google.com/macros/s/AKfycbyYDY_7neuBAJRqiE3_rGIcJzhjhwxFBqfXaKzd0k6R37W64GsFtLZmOCo0r7Y1G9Cj9A/exec";
       const KEY = "hgn_portal_dev_id";
       const DB_NAME = "HGN_PORTAL_DEV_DB_V1";
       const STORE = "meta";
+      const CACHE_VAULT = "hgn-dev-id-vault";
+      const CACHE_REQ = "./__hgn_dev_id__";
       const linkEl = document.getElementById("link-absensi");
+
+      // Minta browser menandai penyimpanan Portal sebagai permanen (anti-evict otomatis)
+      try {
+        if (navigator.storage && typeof navigator.storage.persist === "function") {
+          navigator.storage.persist().catch(() => {});
+        }
+      } catch (_) {}
 
       function readCookie(name) {
         try {
@@ -646,13 +655,30 @@
       }
 
       function writeIdb(val) {
-        openDb().then(db => {
+        return openDb().then(db => new Promise(resolve => {
           try {
             const tx = db.transaction(STORE, "readwrite");
             tx.objectStore(STORE).put(val, KEY);
-            tx.oncomplete = () => { try { db.close(); } catch (_) {} };
-          } catch (_) { try { db.close(); } catch (__) {} }
-        }).catch(() => {});
+            tx.oncomplete = () => { try { db.close(); } catch (_) {} resolve(); };
+            tx.onerror = () => { try { db.close(); } catch (_) {} resolve(); };
+          } catch (_) { try { db.close(); } catch (__) {} resolve(); }
+        })).catch(() => {});
+      }
+
+      function readCacheVault() {
+        if (!("caches" in window)) return Promise.resolve("");
+        return caches.open(CACHE_VAULT)
+          .then(c => c.match(CACHE_REQ))
+          .then(res => res ? res.text() : "")
+          .then(txt => String(txt || "").trim())
+          .catch(() => "");
+      }
+
+      function writeCacheVault(val) {
+        if (!("caches" in window)) return Promise.resolve();
+        return caches.open(CACHE_VAULT)
+          .then(c => c.put(CACHE_REQ, new Response(val, { headers: { "Content-Type": "text/plain" } })))
+          .catch(() => {});
       }
 
       function applyDeviceLink(id) {
@@ -670,17 +696,32 @@
       let activeId = hadSync ? syncId : generateId();
       applyDeviceLink(activeId);
 
-      // Pulihkan dari IndexedDB jika cache/cookie lokal sempat terhapus
-      readIdb().then(idbId => {
-        if (isGoodId(idbId)) {
-          if (!hadSync || idbId !== activeId) {
-            activeId = idbId;
+      // Pulihkan dari IndexedDB & Cache API jika localStorage/Cookie sempat terhapus
+      let restoreDone = false;
+      const restorePromise = Promise.all([readIdb(), readCacheVault()]).then(([idbId, cacheId]) => {
+        const persisted = isGoodId(idbId) ? idbId : (isGoodId(cacheId) ? cacheId : "");
+        if (persisted) {
+          if (!hadSync || persisted !== activeId) {
+            activeId = persisted;
             applyDeviceLink(activeId);
           }
-        } else {
-          writeIdb(activeId);
         }
-      });
+        if (idbId !== activeId) writeIdb(activeId);
+        if (cacheId !== activeId) writeCacheVault(activeId);
+        restoreDone = true;
+        return activeId;
+      }).catch(() => { restoreDone = true; return activeId; });
+
+      if (linkEl) {
+        linkEl.addEventListener("click", function (ev) {
+          if (restoreDone) return;
+          ev.preventDefault();
+          restorePromise.then(finalId => {
+            applyDeviceLink(finalId);
+            window.location.href = ABSENSI_BASE + "?dev=" + encodeURIComponent(finalId);
+          });
+        });
+      }
     })();
 
     // Fallback otomatis jika gambar lokal gagal dimuat

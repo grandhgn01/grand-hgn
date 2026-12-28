@@ -1,4 +1,5 @@
-const CACHE_NAME = "grand-hgn-portal-v7";
+const CACHE_NAME = "grand-hgn-portal-v8";
+const DEV_VAULT_CACHE = "hgn-dev-id-vault";
 const ASSETS = [
   "./",
   "./index.html",
@@ -20,7 +21,7 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+      Promise.all(keys.filter(k => k !== CACHE_NAME && k !== DEV_VAULT_CACHE).map(k => caches.delete(k)))
     )
   );
   self.clients.claim();
